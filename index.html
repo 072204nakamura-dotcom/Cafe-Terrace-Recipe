@@ -915,7 +915,7 @@ const LINKED_APPS = {
   notebook: {
     label: 'レシピ帳',
     url:   'https://script.google.com/macros/s/AKfycbxM9X42D0mF4Xq_xwHmAnppnXXw3zw5agkouTljGHuZvLaQ4FFYJmu8SIk1xUBJB3dB/exec',
-    query: '?key=recipe-sync'
+    query: '', needKey: true   // 合言葉はここに書かない（端末に保存したものを使う）
   },
   sozai: {
     label: 'お惣菜レシピ帳',
@@ -998,7 +998,25 @@ async function loadLinked(key){
   box.style.display = '';
   box.innerHTML = '<div style="text-align:center;padding:16px;font-size:13px;color:var(--mid)">'+app.label+'を読み込み中…</div>';
   try{
-    const res = await fetch(app.url + app.query + '&t=' + Date.now());
+    let q = app.query;
+    if(app.needKey){
+      // レシピ帳と同じ合言葉（同じ端末ならレシピ帳で入力したものがそのまま使える）
+      let k = ''; try{ k = localStorage.getItem('recipe_sync_key') || ''; }catch(_){}
+      if(!k){
+        const v = prompt('レシピ帳の合言葉を入力してください。\n（この端末では最初の1回だけです）', '');
+        k = (v||'').trim();
+        if(!k) throw new Error('合言葉が未入力です');
+      }
+      q = '?key=' + encodeURIComponent(k);
+      const res0 = await fetch(app.url + q + '&t=' + Date.now());
+      const j0 = await res0.json();
+      if(!j0 || !j0.ok){ try{ localStorage.removeItem('recipe_sync_key'); }catch(_){} throw new Error('合言葉が違います'); }
+      try{ localStorage.setItem('recipe_sync_key', k); }catch(_){}
+      _linkedList = normalizeNotebook(j0).filter(r=>r.title || r.items.length);
+      renderLinked('');
+      return;
+    }
+    const res = await fetch(app.url + q + '&t=' + Date.now());
     const j = await res.json();
     if(!j || !j.ok) throw new Error((j && j.error) || '読み込めませんでした');
     _linkedList = (key==='notebook') ? normalizeNotebook(j) : normalizeSozai(j);

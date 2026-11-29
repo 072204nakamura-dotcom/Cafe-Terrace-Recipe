@@ -445,7 +445,9 @@ textarea{line-height:1.7;}
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6"/></svg>
       読み込み（クラウドから）
     </button>
-    <div class="cnt" id="syncHint" style="margin-bottom:20px"></div>
+    <div class="cnt" id="syncHint" style="margin-bottom:10px"></div>
+    <button class="btn" onclick="changeSyncKey()">🔑 合言葉を設定する／変更する</button>
+    <div class="cnt" id="keyHint" style="margin-bottom:20px"></div>
 
     <h3>Obsidianに書き出す</h3>
     <p>レシピをMarkdown（.md）にしてObsidianのボルトに保存します。1レシピ＝1ノートになり、Obsidian側で検索・リンクできます。</p>
@@ -486,9 +488,10 @@ textarea{line-height:1.7;}
 
 /* ▼▼ クラウド保存＆AI読み取り（同じGASを使う）の設定 ▼▼
    ・SYNC_URL … GASウェブアプリのURL（/exec で終わるもの）
-   ・SYNC_KEY … GAS側の SYNC_KEY と同じ合言葉                    */
+   ・合言葉   … GAS側の SYNC_KEY と同じもの。設定画面の「合言葉を設定する」で端末ごとに入力 */
 const SYNC_URL = "https://script.google.com/macros/s/AKfycbxM9X42D0mF4Xq_xwHmAnppnXXw3zw5agkouTljGHuZvLaQ4FFYJmu8SIk1xUBJB3dB/exec";
-const SYNC_KEY = "recipe-sync";
+let SYNC_KEY = "";   // 合言葉はこのファイルに書かない。各端末で最初に1回だけ入力して、その端末に保存する
+try{ SYNC_KEY = localStorage.getItem('recipe_sync_key') || ""; }catch(_){}
 const GAS_URL = SYNC_URL;   // AI読み取りも同じGASを使う
 /* ▲▲ ここまで ▲▲ */
 
@@ -572,6 +575,46 @@ function compressImage(file,maxDim=1200,quality=0.72){
   });
 }
 
+/* ---------- 合言葉（端末ごとに1回だけ入力） ---------- */
+/* 合言葉が正しいかをクラウドに問い合わせて確かめる（正しければ true） */
+async function checkSyncKey(key){
+  try{
+    const res=await fetch(SYNC_URL+'?key='+encodeURIComponent(key)+'&t='+Date.now());
+    const j=await res.json();
+    return !!(j&&j.ok);
+  }catch(_){ return null; }   // 通信できないときは null
+}
+/* 合言葉を入力してもらい、正しければこの端末に保存する */
+async function askSyncKey(){
+  const v=prompt('クラウド保存の合言葉を入力してください。\n（店から伝えられたもの。この端末では最初の1回だけです）', '');
+  if(v===null) return false;
+  const key=v.trim();
+  if(!key){ toast('合言葉が空です'); return false; }
+  toast('合言葉を確認中…');
+  const ok=await checkSyncKey(key);
+  if(ok===null){ toast('通信できませんでした。電波を確認してください'); return false; }
+  if(!ok){ alert('合言葉が違います。もう一度確認してください。'); return false; }
+  SYNC_KEY=key;
+  try{ localStorage.setItem('recipe_sync_key', key); }catch(_){}
+  updateKeyHint();
+  toast('合言葉を保存しました');
+  return true;
+}
+/* 合言葉が未設定なら入力してもらう（設定済みなら何もしない） */
+async function ensureSyncKey(){
+  if(SYNC_KEY) return true;
+  return await askSyncKey();
+}
+/* 設定画面から押す：合言葉の設定・変更 */
+async function changeSyncKey(){
+  const ok=await askSyncKey();
+  if(ok) autoLoadFromCloud();
+}
+function updateKeyHint(){
+  const el=document.getElementById('keyHint');
+  if(el) el.textContent = SYNC_KEY ? '合言葉：設定済み（この端末）' : '合言葉：未設定（クラウド保存・読み込み・AI読み取りが使えません）';
+}
+
 /* ---------- 起動 ---------- */
 let editingId=null;      // 編集中レシピID（新規はnull）
 let currentId=null;      // 詳細表示中のID
@@ -598,6 +641,7 @@ async function init(){
   renderChips();
   render();
   autoLoadFromCloud();   // 開いたとき、クラウドが新しければ自動で取り込む
+  if(SYNC_URL && !SYNC_KEY) toast('合言葉が未設定です（右上の設定から入力）');
 }
 
 /* 起動時の自動読み込み：
@@ -605,7 +649,7 @@ async function init(){
    ・クラウドの保存時刻が、この端末の最終更新より新しいとき → 取り込む
    ・この端末の方が新しいとき → 何もしない（編集中の内容を守る） */
 async function autoLoadFromCloud(){
-  if(!SYNC_URL) return;
+  if(!SYNC_URL||!SYNC_KEY) return;
   try{
     const res=await fetch(SYNC_URL+'?key='+encodeURIComponent(SYNC_KEY));
     const j=await res.json();
@@ -905,6 +949,7 @@ let aiBusy=false;
 async function readWithAI(){
   if(!GAS_URL){ document.getElementById('aiModal').classList.add('show'); return; }
   if(!formPhoto){ toast('先に写真を選んでください'); return; }
+  if(!(await ensureSyncKey())) return;
   if(aiBusy) return;
   aiBusy=true;
   toast('AIが読み取り中…（10秒ほどかかります）');
@@ -1053,6 +1098,11 @@ function idbClearRecipes(){
 async function saveToCloud(){
   if(!SYNC_URL){ alert('先にGASの設定が必要です。\n設定手順にそって SYNC_URL を入れてください。'); return; }
   if(recipes.length===0){ toast('レシピがまだありません'); return; }
+  if(!(await ensureSyncKey())) return;
+  // 保存は結果を読めない方式なので、先に合言葉が合っているかを確かめる
+  const keyOk=await checkSyncKey(SYNC_KEY);
+  if(keyOk===null){ toast('通信できませんでした。保存していません'); return; }
+  if(!keyOk){ alert('合言葉が違うため、保存していません。\n設定の「合言葉を設定する」から入れ直してください。'); return; }
   toast('クラウドに保存中…');
   const payload=JSON.stringify({key:SYNC_KEY, data:JSON.stringify({recipes,categories,savedAt:Date.now()})});
   try{
@@ -1065,6 +1115,7 @@ async function saveToCloud(){
 /* 読み込み：スプレッドシートの内容でこの端末を置き換え */
 async function loadFromCloud(){
   if(!SYNC_URL){ alert('先にGASの設定が必要です。\n設定手順にそって SYNC_URL を入れてください。'); return; }
+  if(!(await ensureSyncKey())) return;
   if(!confirm('クラウドの内容を読み込みます。\nこの端末の今のレシピは、クラウドの内容に置き換わります。よろしいですか？')) return;
   toast('クラウドから読み込み中…');
   try{
@@ -1226,6 +1277,7 @@ function openSettings(){
   }else{
     btn.style.display='none'; hint.textContent='※ この端末（iPhone等）では直接書き出しが使えないため、ダウンロードしたファイルをObsidianのフォルダに入れてください。';
   }
+  updateKeyHint();
   document.getElementById('settingsSheet').classList.add('show');
 }
 let toastTimer=null;
