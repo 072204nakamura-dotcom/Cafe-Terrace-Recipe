@@ -575,6 +575,52 @@ function compressImage(file,maxDim=1200,quality=0.72){
   });
 }
 
+/* ---------- 受け箱（Claudeから届いたレシピを取り込む） ---------- */
+/* Googleドライブの「レシピ帳_受け箱」に置かれたレシピを、この端末に追加する。
+   取り込んだら、GAS側でファイルを「登録済み」フォルダへ移してもらう。 */
+async function checkInbox(){
+  if(!SYNC_URL||!SYNC_KEY) return;
+  try{
+    const res=await fetch(SYNC_URL+'?key='+encodeURIComponent(SYNC_KEY)+'&action=inbox&t='+Date.now());
+    const j=await res.json();
+    if(!j||!j.ok||!Array.isArray(j.items)||!j.items.length) return;
+    let added=0;
+    for(const it of j.items){
+      const src=it.recipe||{};
+      const now=Date.now();
+      const id=String(src.id||('r'+now+Math.random().toString(36).slice(2,6)));
+      if(!recipes.some(x=>x.id===id)){
+        const ing=String(src.ingredients||'');
+        const cat=String(src.category||'その他');
+        if(!categories.includes(cat)){ categories.push(cat); await idbMetaPut('categories',categories); }
+        const rec={
+          id, title:String(src.title||''), category:cat,
+          ingredients:ing, steps:String(src.steps||''),
+          memo:String(src.memo||''), source:String(src.source||'Claudeから登録'),
+          image:null, createdAt:now, updatedAt:now, version:1,
+          history:[{id:genId(),ver:1,note:String(src.note||'初回登録'),date:now,ingredients:ing}]
+        };
+        recipes.push(rec);
+        await idbPut(rec);
+        added++;
+      }
+      // 取り込んだファイルを受け箱から片づける（結果は読めない方式なので送るだけ）
+      if(it.fileId){
+        try{
+          await fetch(SYNC_URL,{method:'POST',mode:'no-cors',headers:{'Content-Type':'text/plain;charset=utf-8'},
+            body:JSON.stringify({key:SYNC_KEY, action:'inbox_done', id:it.fileId})});
+        }catch(_){}
+      }
+    }
+    if(added){
+      recipes.sort((a,b)=>(b.updatedAt||0)-(a.updatedAt||0));
+      renderChips(); render();
+      toast('受け箱から '+added+'件 追加しました。設定の「保存（クラウドへ）」で他の端末にも出ます');
+      clearTimeout(toastTimer); toastTimer=setTimeout(()=>document.getElementById('toast').classList.remove('show'),7000);
+    }
+  }catch(_){ /* 通信できないときは何もしない */ }
+}
+
 /* ---------- 合言葉（端末ごとに1回だけ入力） ---------- */
 /* 合言葉が正しいかをクラウドに問い合わせて確かめる（正しければ true） */
 async function checkSyncKey(key){
@@ -608,7 +654,7 @@ async function ensureSyncKey(){
 /* 設定画面から押す：合言葉の設定・変更 */
 async function changeSyncKey(){
   const ok=await askSyncKey();
-  if(ok) autoLoadFromCloud();
+  if(ok) autoLoadFromCloud().then(checkInbox);
 }
 function updateKeyHint(){
   const el=document.getElementById('keyHint');
@@ -640,7 +686,8 @@ async function init(){
   recipes.sort((a,b)=>(b.updatedAt||0)-(a.updatedAt||0));
   renderChips();
   render();
-  autoLoadFromCloud();   // 開いたとき、クラウドが新しければ自動で取り込む
+  // 開いたとき、クラウドが新しければ自動で取り込み、そのあと受け箱を確認する
+  autoLoadFromCloud().then(checkInbox);
   if(SYNC_URL && !SYNC_KEY) toast('合言葉が未設定です（右上の設定から入力）');
 }
 
